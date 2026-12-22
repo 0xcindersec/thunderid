@@ -1,0 +1,55 @@
+name: pwsh-syntax-proof
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  pwsh-syntax:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Parse PowerShell scripts
+        shell: pwsh
+        run: |
+          $files = @('start.ps1', 'setup.ps1', 'start-cp.ps1', 'quickstart/bootstrap.ps1', 'quickstart/setup.ps1', 'quickstart/start.ps1')
+          $failed = $false
+          foreach ($f in $files) {
+            if (-not (Test-Path -LiteralPath $f)) {
+              Write-Host "MISSING $f"
+              $failed = $true
+              continue
+            }
+            $tokens = $null
+            $errors = $null
+            [System.Management.Automation.Language.Parser]::ParseFile((Resolve-Path -LiteralPath $f).Path, [ref]$tokens, [ref]$errors) | Out-Null
+            if ($errors.Count -gt 0) {
+              $failed = $true
+              Write-Host "PARSE FAIL $f ($($errors.Count) errors)"
+              foreach ($e in $errors) { Write-Host "  line $($e.Extent.StartLineNumber): $($e.Message)" }
+            } else {
+              Write-Host "PARSE OK $f"
+            }
+          }
+          if ($failed) { exit 1 }
+
+      - name: Check the two fixed lines and Get-ProtectedProcessIds
+        shell: pwsh
+        run: |
+          $start = Get-Content -Raw -LiteralPath 'start.ps1'
+          $boot = Get-Content -Raw -LiteralPath 'quickstart/bootstrap.ps1'
+          if ($start -notmatch [regex]::Escape('on port ${port}:')) { Write-Host 'start.ps1: ${port}: line missing'; exit 1 }
+          if ($boot -notmatch [regex]::Escape('return ,$ids')) { Write-Host 'bootstrap.ps1: return ,$ids missing'; exit 1 }
+          Write-Host 'FIXED LINES PRESENT'
+          $line = (Select-String -Path 'start.ps1' -SimpleMatch 'on port ${port}:').Line
+          Write-Host "start.ps1: $($line.Trim())"
+          . ./quickstart/bootstrap.ps1
+          $set = Get-ProtectedProcessIds
+          Write-Host "Get-ProtectedProcessIds type: $($set.GetType().FullName), count: $($set.Count)"
+          if (-not ($set -is [System.Collections.Generic.HashSet[int]])) { Write-Host 'unexpected return type'; exit 1 }
+          if (-not $set.Contains([int]$PID)) { Write-Host 'current PID missing from protected set'; exit 1 }
+          Write-Host 'PROTECTED SET OK'
+          Write-Host "PowerShell $($PSVersionTable.PSVersion)"
